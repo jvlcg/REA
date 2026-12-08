@@ -1,0 +1,168 @@
+# Cardboard → Studio: análise de fontes públicas e rota clean-room
+
+Data: 2026-12-08. Baseado só em material que a Cardboard publica (lista de fontes no fim).
+
+## 0. Regra do jogo
+
+Os Termos da Cardboard (§5) proíbem "reverse engineer, disassemble, decompile", "determine … source code,
+algorithms, methods or techniques" e "automated scripts … to collect information". Por isso esta rota:
+
+- **Não faz:** decompilar o app Mac ou o binário `cb`; desofuscar os bundles JS do editor web; sondar endpoints
+  privados; copiar o texto dos guias internos (`cb docs …`) para dentro do Studio.
+- **Faz:** lê o que eles publicam para agentes (llms.txt, docs, skill Apache-2.0 no GitHub, changelog) e descreve
+  comportamento e conceitos. O Studio implementa tudo com código próprio e componentes abertos (clean-room).
+
+## 1. O que já é público (e revela a arquitetura)
+
+### 1.1 Projeto = pasta + timeline como código
+
+- Um projeto é uma pasta `<Nome>.cardboard/` com um `timeline.tsx`: um espelho TSX literal da timeline,
+  regenerado a cada save. Editar o arquivo e salvar muda o projeto; o app aberto segue em ~200 ms como **um passo de
+  undo**.
+- O arquivo é **parseado, nunca executado**: atributos são literais (sem variáveis, chamadas ou spreads). Para laços e
+  helpers existe um script `.tsx` separado rodado com `--eval`.
+- Cabeçalho do arquivo: aspecto, duração, **tabela de mídia** (nomes usados em `src`), elenco, `diagnostics` (o que
+  foi rejeitado e por quê) e `// cardboard:rev <n>`.
+- Identidade: item sem `id` é novo; item apagado do arquivo é removido; item mantido conserva o `id`; trocar o `id`
+  substitui o item e perde o histórico de undo. Só o que foi tocado muda, então edições humanas em outros itens
+  sobrevivem.
+- `project.json` existe mas nunca é escrito à mão; `timeline.d.ts` (tipagens) fica ao lado (não público).
+
+### 1.2 Modelo de elementos
+
+| Elemento | Atributos citados publicamente |
+|---|---|
+| `<timeline>` | `aspect` ("16:9", "9:16", …) |
+| `<track>` | `kind` (`video` / `audio`), `name`. **A primeira track é a camada de cima** (vale para todos os tipos). |
+| `<clip>` | `src`, `start`/`end` (segundos da timeline), `in`/`out` (segundos da fonte), `transform {x,y,scale,rotation}`, `autoReframe` |
+| `<image>` | `src`, `start`, `end`, `transform` |
+| `<text>` | `textContent`, `fontSize`, `color`, `start`, `end` |
+| `<audio>` | `src`, `start`, `end`, `volume`, `audioFadeOut {duration}` |
+| `<code>` | Gráfico JSX: **uma função pura de `{ time, width, height, assets }`**, lintado ao aplicar |
+| `<shader>` | Fragment shader GLSL que redesenha tudo abaixo dele no intervalo, recebendo **o matte da pessoa** do vídeo abaixo como textura; parâmetros com controle rotulado, `amount`, `fadeIn`/`fadeOut`, `region` |
+
+Regras de comportamento:
+
+- Clip/imagem sem `transform` preenche o quadro ao aplicar (16:9 em 9:16 escala pela altura e centraliza) e é
+  marcado `autoReframe`; mudar o `aspect` re-preenche esses clips na primeira track de vídeo.
+- **`pending`**: o agente primeiro coloca cada elemento com nome, início, fim e track, mas sem conteúdo. Ele aparece
+  como bloco rotulado "piscando", não renderiza e bloqueia export. Depois o agente preenche um elemento por save.
+
+### 1.3 Loop do agente
+
+1. Listar projetos → imprimir a timeline e ler o cabeçalho.
+2. **Posicionar antes de preencher** (elementos `pending`).
+3. Reler (agora cada placeholder tem `id`), preencher um por vez.
+4. Aplicar edições pequenas (não o arquivo inteiro); `check` faz dry-run.
+5. Ler `diagnostics` e contagem de `pending` (deixar zero) → `verify` → `look` em instantes escolhidos.
+6. Errou? `history` e `undo [rev]` (o undo restaura como **nova** revisão, mantendo as posteriores).
+
+O agente "não vê nem ouve": verifica por quadros (`look`, `grab`, `filmstrip`, folha de contato) e números
+(transcrição com tempo por palavra, níveis, silêncio, loudness).
+
+### 1.4 Superfície de ferramentas (41 no conector do Claude)
+
+| Grupo | Ferramentas |
+|---|---|
+| Projetos | `list_projects`, `create_project`, `project_status`, `show_projects` |
+| Timeline | `print_timeline`, `check_timeline` (dry-run), `apply_timeline` (cria versão), `verify_timeline` (gaps, sobreposições, texto fora da tela, mídia faltando), `timeline_history`, `undo_timeline`, `look` (quadros como o player desenha) |
+| Mídia | `list_media`, `download_media`, `capture_web_page` (inclui gravação de scroll), `search_footage`, `search_music`, `search_sfx`, `probe_media`, `grab_frame`, `filmstrip`, `detect_scenes`, `matte_media`, `upload_media` |
+| Áudio e fala | `read_music_map`, `save_music_map`, `music_facts`, `music_fit_check`, `waveform_image`, `waveform_levels`, `process_audio` (limpeza de fala, remover música, separar stems), `transcribe_media` (tempo por palavra), `search_transcript`, `caption_from_transcript`, `detect_silence`, `measure_loudness` |
+| Preview/export | `export_video` (pool de export na nuvem → job), `job_status`, `cancel_job`, `show_preview` |
+| Ajuda | `docs` (guia de edição; **conteúdo não público**), `send_feedback` |
+| Só no endereço completo | `generate_video`, `generate_image`, `generate_voice`, `generate_music`, `generate_sfx`, `list_voices`, `search_voices`, `clone_voice` |
+
+**Mapa musical** (conceito interessante): `music_facts` levanta os fatos da edição (fala, trechos quietos, cortes,
+ritmo, títulos, áudio já colocado) → `save_music_map` grava o que o vídeo precisa da música parte por parte, com os
+momentos a marcar → `music_fit_check` mede cada take de música contra o mapa (nível por parte e em volta de cada
+momento, cobertura).
+
+### 1.5 Legendas: taxonomia de 21 presets
+
+- **Atrás do falante** (exige matte/segmentação): `landmark`, `margin-type`, `poster-stack`, `soft-script`,
+  `chrome-italic`, `scrapbook-cutout`, `marker-circle`, `neo-brutal`, `hero-world-wall`.
+- **Na frente**: `Cascade`, `rapid-reveal`, `stacked-emphasis`, `word-pop`, `pulse-cut`, `beast-mode`, `butter-serif`
+  (padrão), `minimal-modern`, `spotlight`, `classic`, `subtitle`, `bold`.
+
+A distinção "atrás/na frente" é o insight: metade do valor visual vem de compor texto **entre** fundo e pessoa.
+
+### 1.6 Arquitetura de execução
+
+- Web: compositor **WebGL2 próprio** + decoder **WebCodecs**, tudo local no navegador.
+- Mac: footage fica no Mac; só quadros e transcrição vão para a nuvem processar. Projetos sincronizam.
+- Agente via chat: roda num "computador na nuvem" (sandbox que já tem o `cb`), cobrando créditos pelo tempo.
+- Preview rápido de 720p local; export final num pool separado, por job.
+- Export de timeline para Premiere (XML) e DaVinci (FCPXML).
+
+### 1.7 Modelos citados no changelog público
+
+Director na web em Claude Opus 5; geração com Seedance 2, Nano Banana 2, Gemini Omni Flash 1 e `wan-3.0`
+(para histórias multi-cena até 30 s).
+
+### 1.8 Onde eles mesmos dizem que ainda não resolveram (página "hard problems")
+
+Colaboração em tempo real com mídia pesada; busca multimodal instantânea; contexto do agente; prever a próxima ação;
+decompor referências de estilo; motion graphics editáveis quadro a quadro; memória de estilo por criador/time;
+verificação ("linter de vídeo") ligada a métricas de engajamento; controle de versão com branch/merge.
+São bons pontos para o Studio se diferenciar.
+
+## 2. Caixa-preta: o que não é público e como o Studio constrói o seu
+
+| Capacidade | O que é público | Rota Studio (código próprio, componentes abertos) |
+|---|---|---|
+| Guias técnicos (`motion-graphics`, `synced-captions`, `behind-subject-compositing`, `color-grading`, `3d-scenes`, `code`, `shader`, `source`, `generate`, `voice`) | Só os nomes dos tópicos | Escrever os guias do Studio do zero, a partir da prática de edição e literatura aberta |
+| Tabela completa de elementos/atributos (`timeline.d.ts`) | Elementos da seção 1.2 | Definir o schema do Studio (TypeScript + validação) e versioná-lo |
+| Compositor em tempo real | "WebGL2 + WebCodecs" | Studio é local: avaliar compositor GPU próprio (WebGL2/WebGPU no front, ou nativo) e ffmpeg para decode/encode/export |
+| Matte da pessoa / legenda atrás do falante | Existe `matte_media` e textura de matte no `<shader>` | Modelos abertos de segmentação/matting de vídeo; cache de matte por clip |
+| Auto-reframe / seguir falante | Reframe pelo sujeito, troca suave entre falantes | Detecção de rosto + detecção de falante ativo + suavização temporal do recorte |
+| Transcrição por palavra, busca, legendas | Ferramentas e comportamento | Modelo aberto de transcrição com alinhamento por palavra; um único cache compartilhado por legendas, busca e cortes |
+| Cortes de silêncio, cenas, batida, loudness | Ferramentas e comportamento | Análise de energia/VAD, detecção de cena, detecção de beat/onset, medição de loudness (LUFS) |
+| Limpeza de voz e stems | `process_audio` | Modelos abertos de separação de fontes e redução de ruído |
+| Mapa musical | Conceito (1.4) | Design próprio: seções com alvo de energia, marcadores e verificação de cobertura |
+| Prompts do Director e receitas | Lista pública de ~80 receitas (nome, formato, aspecto) | Receitas do Studio = templates de timeline + guia técnico próprio |
+| Verificação | `verify` + `look` | Lints estruturais (gaps, overlaps, safe area, mídia faltando) + folha de contato para o agente revisar |
+
+## 3. Ordem sugerida (trabalho em paralelo)
+
+1. **Modelo da timeline como código**: schema, parser sem eval, ids, revisões, diagnostics, `pending`.
+2. **Ferramentas de timeline**: print / check / apply / verify / history / undo.
+3. **Análise de mídia**: probe, grab, filmstrip, cenas, transcrição por palavra, silêncio, loudness, níveis.
+4. **Renderização**: preview rápido (720p) e `look` (quadros + folha de contato); depois export.
+5. **Camada visual**: presets de legenda (frente/atrás), matte, auto-reframe, `<code>`, `<shader>`, mapa musical.
+
+## 4. Bloco para colar no chat do Studio (Fase 1)
+
+```text
+Contexto: Studio é uma infraestrutura local de edição de vídeo dirigida por agente. Fase 1: modelo de timeline como
+código. Especificação (escrita do zero, sem copiar código de terceiros):
+
+1. Projeto = pasta <Nome>.studio/ com timeline.tsx (fonte de verdade editável) e um estado interno que só o Studio
+   escreve.
+2. timeline.tsx é PARSEADO, nunca executado. Atributos só literais (número, string, boolean, objeto/array literal).
+   Qualquer variável, chamada ou spread vira diagnostic de erro, não exceção.
+3. Elementos: <timeline aspect>, <track kind="video|audio" name>, <clip src start end in out transform autoReframe>,
+   <image src start end transform>, <text textContent fontSize color start end>, <audio src start end volume
+   fadeIn fadeOut>, <code> (gráfico: função pura de {time,width,height,assets}), <shader> (GLSL sobre as camadas
+   abaixo). start/end = segundos da timeline; in/out = segundos da fonte. A primeira track é a camada de cima.
+4. Identidade: item sem id é novo; item ausente foi removido; item mantido conserva o id; id trocado = substituição.
+   Aplicar só muda o que foi tocado.
+5. Revisões: cada apply gera rev n+1 (undo restaura uma rev antiga como NOVA rev). Cabeçalho gerado no topo do
+   arquivo: rev, aspect, duração, tabela de mídia, diagnostics, número de itens pending.
+6. pending: elemento com nome, start, end e track, sem conteúdo. Não renderiza, bloqueia export.
+7. Comandos (CLI e, depois, ferramentas MCP): print, check (dry-run com diff), apply (edições parciais), verify
+   (gaps, sobreposição na mesma track, texto fora da área segura, mídia faltando), history, undo [rev].
+8. Testes: round-trip print→parse→print idêntico; apply parcial preserva itens não tocados; undo cria nova rev;
+   atributo não literal gera diagnostic.
+Comece pelo schema em TypeScript e pelo parser, com testes.
+```
+
+## Fontes públicas usadas
+
+- https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
+- https://www.cardboard.ai/hard-problems
+- https://www.cardboard.ai/changelog
+- https://www.cardboard.ai/terms (§5)
+- https://www.cardboard.ai/auth.md e https://www.cardboard.ai/desktop
+- https://docs.cardboard.ai/mcp/tools.md
+- https://www.cardboard.ai/.well-known/agent-skills/cardboard-video-editing/SKILL.md
+- https://github.com/Cardboard-Inc/cardboard-mcp (Apache-2.0; `skills/cardboard/SKILL.md`)
