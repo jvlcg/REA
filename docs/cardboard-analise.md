@@ -198,6 +198,95 @@ Tudo local (ffmpeg + modelos abertos), com cache por hash do arquivo. Testes com
 (tom + silêncio, barras de cor com cortes) para validar silêncio, cenas e loudness.
 ```
 
+## 7. Fase 4: motor de renderização (design próprio)
+
+O que é público da Cardboard: compositor WebGL2 + decoder WebCodecs no navegador, preview 720p rápido, export final
+separado. O resto abaixo é design do Studio.
+
+Decisões principais:
+
+- **Um único motor para tudo.** Editor, `look`, preview e export usam o mesmo compositor (WebGL2 numa página),
+  rodando no navegador do editor ou num Chromium headless controlado pelo Studio. Assim o preview nunca difere do
+  export.
+- **Tempo por índice de quadro.** Quadro `n` = tempo `n / fps` da timeline; cada elemento converte para tempo da
+  fonte (`in + (t - start) * speed`). Nada de "tocar e capturar": cada quadro é renderizado por pedido.
+- **Decode/encode:** Mediabunny 1.66.x (MPL-2.0; lê o quadro exato num tempo e grava MP4 a partir de canvas com
+  WebCodecs). Antes de usar, testar `canDecode`/`canEncode` do codec; se o Chromium headless não tiver H.264
+  (comum em builds abertos no Linux), cair para ffmpeg recebendo quadros crus.
+- **Ordem das camadas:** desenhar da última track para a primeira (a primeira fica por cima).
+- **Por tipo de elemento:** `clip`/`image` viram textura com `transform`; `text` é desenhado em canvas 2D com fontes
+  carregadas explicitamente (sem fonte do sistema, para ser determinístico); `code` devolve SVG/JSX desenhado por uma
+  função pura do tempo e rasterizado em textura; `shader` recebe o composto de baixo como textura.
+- **Contrato do `<shader>`:** uniforms `u_time`, `u_resolution`, `u_below` (composto das camadas abaixo),
+  `u_matte` (matte da pessoa do clip abaixo, se existir), `u_amount` já com `fadeIn`/`fadeOut` aplicados, e `u_region`.
+  Parâmetros declarados com rótulo, tipo, mínimo, máximo e padrão.
+- **Áudio:** mixagem offline (volume, fades, ducking) e normalização de loudness com alvo configurável por
+  plataforma; o mesmo mix serve preview e export.
+- **Preview:** 720p, qualidade de encode menor, em cache por número de revisão; guardar só os N mais recentes.
+- **Export:** resolução cheia, job com progresso e cancelamento, verificação final (duração, A/V em sincronia).
+
+Testes que definem "pronto":
+
+1. Determinismo: renderizar o mesmo quadro duas vezes dá o mesmo hash.
+2. Precisão: um vídeo sintético com o número do quadro escrito na imagem; o quadro `n` da timeline mostra o número
+   esperado (inclui `in`/`out` e mudança de velocidade).
+3. Sincronia: clip sintético com flash + bip; no export, o bip cai no mesmo quadro do flash (tolerância de 1 quadro).
+4. Golden frames: imagens de referência por tipo de elemento, comparação com tolerância de pixel.
+5. Fallback: export funciona com o encoder do navegador desligado (caminho ffmpeg).
+
+## 8. Fase 5: camada visual (design próprio)
+
+### 8.1 Legendas
+
+- Novo elemento `<captions preset source>`: as palavras vêm do cache de transcrição (tempo por palavra); o arquivo
+  guarda só o agrupamento e correções, não reescreve tempos à mão.
+- Agrupamento: máximo de caracteres por linha e de linhas, quebra em pausas acima de um limiar e em pontuação, palavra
+  ativa destacada no tempo dela.
+- Preset é **dado**, não código: fonte, tamanho, cores, estilo da palavra ativa, animação de entrada, posição e
+  `layer: "front" | "behind"`. Nomes e estilos próprios do Studio.
+- Área segura por plataforma (interface do TikTok/Reels/Shorts cobre partes da tela); `verify` acusa legenda fora
+  dela.
+- **Atrás da pessoa:** compor fundo → texto → pessoa recortada (usando o matte). Sem matte disponível, cair para
+  `front` e gerar diagnostic.
+
+### 8.2 Matte da pessoa
+
+- Worker Python local: detectar a pessoa num quadro inicial (MediaPipe, Apache-2.0) → caixa como prompt para o
+  preditor de vídeo do SAM 2 (Apache-2.0; `init_state` → `add_new_points_or_box` → `propagate_in_video`) → máscaras
+  salvas como vídeo em tons de cinza alinhado aos quadros da fonte.
+- Pós-processamento: suavizar bordas, pequena erosão, estabilização temporal.
+- Cache por hash do arquivo + intervalo; o renderizador só lê o matte pronto.
+- Dois níveis: segmentação rápida por quadro para o editor/preview e SAM 2 para export, se a máquina aguentar
+  (SAM 2 é pesado sem GPU).
+
+### 8.3 Reenquadramento que segue o sujeito
+
+- Detectar rostos em amostras (ex.: 5 a 10 por segundo) e ligar as detecções em trilhas (sobreposição de caixas).
+- Escolher o sujeito: o falante ativo; sem fala, o maior/mais central.
+- Janela de recorte no aspecto de destino, com zona morta (não mexe por pouco) e suavização temporal; em corte de cena,
+  pular direto em vez de deslizar.
+- **O resultado vira keyframes de `transform` no clip**, editáveis na timeline (não "queimados" no vídeo). Exige
+  estender a Fase 1 com keyframes: `keyframes={[{ t, x, y, scale, rotation, ease }]}`.
+
+### 8.4 Quem está falando (troca entre falantes)
+
+- WhisperX (BSD-2) dá palavras com tempo e, com diarização pyannote, qual falante disse cada palavra. O modelo de
+  diarização exige token do Hugging Face e aceite dos termos do modelo.
+- Associar falante ↔ rosto: correlacionar a abertura da boca de cada trilha de rosto (pontos faciais do MediaPipe)
+  com os turnos de cada falante.
+- Layouts: um rosto, dividido, grade, picture-in-picture. Tempo mínimo em cada plano (ex.: 1,5 s) e corte levemente
+  antes do início da fala.
+
+### 8.5 Outras análises da Fase 5
+
+- Batida: librosa (ISC) para beats/onsets, alimentando cortes no ritmo e o mapa musical.
+- Separação de voz/música: Demucs (MIT).
+- Cenas: PySceneDetect (verificar licença antes de adotar).
+
+Testes que definem "pronto": legenda atrás da pessoa visível só fora da silhueta (golden frame); reenquadramento
+mantém o rosto dentro da área central em ≥95% dos quadros de um vídeo de teste; troca de falante acerta o rosto em
+≥90% dos turnos de uma entrevista de teste com 2 pessoas; keyframes gerados podem ser editados e o render acompanha.
+
 ## Fontes públicas usadas
 
 - https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
