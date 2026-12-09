@@ -93,6 +93,13 @@ A distinção "atrás/na frente" é o insight: metade do valor visual vem de com
 - Agente via chat: roda num "computador na nuvem" (sandbox que já tem o `cb`), cobrando créditos pelo tempo.
 - Preview rápido de 720p local; export final num pool separado, por job.
 - Export de timeline para Premiere (XML) e DaVinci (FCPXML).
+- O "computador na nuvem" é um workspace **por conta**: acorda quando o agente pede algo, dorme após 5 min sem
+  trabalho (preview/export o mantém acordado) e cobra ~3 créditos de uso por hora acordado.
+- Arquivos, projetos, previews e exports ficam em Google Cloud Storage; guardam os **20 previews mais recentes** por
+  projeto.
+- `project_status` existe para o agente diagnosticar uploads, edições, previews e exports que falharam, sem expor
+  detalhes técnicos ao usuário. Quando outro chat está usando o projeto, a resposta é "ocupado, libera em ~X min"
+  (o que indica um lock por conta; inferência, não documentado).
 
 ### 1.7 Modelos citados no changelog público
 
@@ -156,6 +163,41 @@ código. Especificação (escrita do zero, sem copiar código de terceiros):
 Comece pelo schema em TypeScript e pelo parser, com testes.
 ```
 
+## 5. Bloco para colar no chat do Studio (Fase 2: ferramentas do agente)
+
+```text
+Fase 2: expor a timeline ao agente. Sobre o modelo da Fase 1, criar ferramentas (CLI com --json e servidor MCP local
+com as mesmas operações):
+
+- Leitura: list_projects, print_timeline (arquivo + cabeçalho), timeline_history, list_media, project_status
+  (estado de ingestões, edições, previews e exports, com motivo da falha).
+- Edição: create_project, check_timeline (dry-run: diff + diagnostics, nada muda), apply_timeline (edições parciais
+  por id; cada uma vira uma rev), undo_timeline [rev] (restaura como nova rev).
+- Verificação: verify_timeline (gaps, sobreposição na mesma track, texto fora da área segura, mídia ausente,
+  pending restantes, clip com in/out fora da duração da fonte).
+- Cada ferramenta declara se só lê ou se muda o projeto; as que mudam podem ser marcadas "pode substituir".
+- Lock por projeto: duas sessões não editam o mesmo projeto ao mesmo tempo; a segunda recebe "ocupado" com estimativa.
+- Jobs: operações longas devolvem job_id; job_status espera/consulta; cancel_job interrompe.
+Testes: cada ferramenta tem teste de contrato (entrada/saída JSON); apply concorrente com lock; undo após várias revs.
+```
+
+## 6. Bloco para colar no chat do Studio (Fase 3: análise de mídia)
+
+```text
+Fase 3: o agente não vê nem ouve; ele precisa de quadros e números. Ferramentas (tempos em segundos da FONTE):
+
+- probe_media: duração, resolução, fps, codec, canais e taxa de áudio, rotação.
+- grab_frame (um quadro em t), filmstrip (N quadros espaçados numa imagem só), detect_scenes (lista de cortes).
+- transcribe_media: transcrição com tempo por palavra, guardada em cache no projeto e reutilizada por legendas,
+  busca e cortes; search_transcript devolve tempos na fonte E na timeline.
+- detect_silence (trechos abaixo de limiar por duração mínima), measure_loudness (LUFS por segundo e só na fala),
+  waveform_levels (níveis em N pontos, para achar batidas e pico), waveform_image.
+- look (na timeline, tempos da TIMELINE): renderiza quadros em instantes ou num intervalo e monta folha de contato;
+  opção --stats para métricas de cor e --compare contra referência.
+Tudo local (ffmpeg + modelos abertos), com cache por hash do arquivo. Testes com mídia sintética gerada pelo ffmpeg
+(tom + silêncio, barras de cor com cortes) para validar silêncio, cenas e loudness.
+```
+
 ## Fontes públicas usadas
 
 - https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
@@ -163,6 +205,6 @@ Comece pelo schema em TypeScript e pelo parser, com testes.
 - https://www.cardboard.ai/changelog
 - https://www.cardboard.ai/terms (§5)
 - https://www.cardboard.ai/auth.md e https://www.cardboard.ai/desktop
-- https://docs.cardboard.ai/mcp/tools.md
+- https://docs.cardboard.ai/mcp/tools.md, https://docs.cardboard.ai/mcp/chatgpt.md, https://docs.cardboard.ai/llms-full.txt
 - https://www.cardboard.ai/.well-known/agent-skills/cardboard-video-editing/SKILL.md
 - https://github.com/Cardboard-Inc/cardboard-mcp (Apache-2.0; `skills/cardboard/SKILL.md`)
