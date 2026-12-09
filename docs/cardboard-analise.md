@@ -289,7 +289,8 @@ mantém o rosto dentro da área central em ≥95% dos quadros de um vídeo de te
 
 ## 9. Perfil de hardware do Studio
 
-Máquina: RTX 4070 Ti (12 GB de VRAM; 16 GB se for a versão Super), 64 GB de RAM, Ryzen 9.
+Máquina: RTX 4070 Ti (12 GB de VRAM; 16 GB se for a versão Super), 64 GB de RAM DDR5, Ryzen 9. A banda da DDR5 ajuda
+no trânsito de quadros crus (compositor → ffmpeg) e no cache de decodificação; não muda nenhuma decisão.
 
 - **Tudo da Fase 5 roda localmente.** Não precisa de nuvem nem de qualidade reduzida no export.
 - **Fila única de GPU.** Um processo worker em Python atende uma fila e roda um modelo pesado por vez (WhisperX, SAM 2,
