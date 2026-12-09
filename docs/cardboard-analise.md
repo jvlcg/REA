@@ -348,6 +348,100 @@ Checklist de instalação (o chat do Studio executa e confere cada item):
 5. ffmpeg no Windows com NVENC (`h264_nvenc` aparece na lista de encoders).
 6. API do worker respondendo do Windows em `http://localhost:<porta>/health`.
 
+## 10. Local primeiro, Claude opcional (o Studio nunca para por falta de tokens)
+
+Princípio: **toda função do Studio funciona sem nenhuma IA paga.** A IA da nuvem só escolhe e encadeia ferramentas
+que já existem localmente (Fases 2 a 5). Se ela sumir, o que se perde é conveniência e qualidade de julgamento, não
+funcionalidade.
+
+### 10.1 Escada de "cérebros"
+
+| Nível | Quem decide | Custo | Quando usar |
+|---|---|---|---|
+| 0 | Ninguém: edição manual + pipelines determinísticos (cortar silêncio, legendar, reenquadrar, cortar na batida, receitas como modelos com parâmetros) | zero, offline | Sempre disponível; é o piso |
+| 1 | LLM local via Ollama (roda nativo no Windows), com chamada de ferramentas | zero, offline | Comandos rotineiros ("tira as pausas", "legenda amarela", "corta 2 s do começo") |
+| 2 | Claude pela **assinatura** do usuário: Claude Code/Desktop conectado ao servidor MCP do Studio (o mesmo modelo que a Cardboard usa com "traga seu Claude Code") | já pago na assinatura, tem limites próprios | Trabalho grande e interativo com o usuário presente |
+| 3 | Claude pela **API** (chave/conta da Anthropic) dentro do próprio Studio | por token, com teto definido no Studio | Planejar o primeiro corte, revisar o resultado olhando quadros, tarefas em lote |
+
+### 10.2 Regra de ouro: o estado mora no projeto, não na conversa
+
+- O agente trabalha sempre por `print_timeline` → edições pequenas → `verify`/`look`. A timeline, as revisões e um
+  arquivo `plano.md` do projeto (objetivo, decisões, próximos passos) guardam tudo.
+- Por isso dá para **trocar de cérebro no meio da tarefa**: se o Claude cair, o modelo local lê a timeline e o plano e
+  continua do ponto em que parou. Nada depende do histórico do chat (o raciocínio interno dos modelos Claude atuais é
+  ligado ao modelo e à conversa, então ele não é transferível mesmo).
+- O motor de agente do Studio tem **dois adaptadores** com a mesma lista de ferramentas: SDK oficial da Anthropic para
+  o Claude e a API nativa do Ollama para os modelos locais.
+
+### 10.3 Quando cair para o local (automático)
+
+| Situação | Como aparece na API do Claude | O que o Studio faz |
+|---|---|---|
+| Sem crédito / problema de pagamento | HTTP 402 `billing_error` | Muda para o nível 1 até o usuário resolver; avisa uma vez |
+| Teto mensal de gasto atingido | HTTP 429 com `error.details.error_code` = `enforced_spend_limit_reached` | Nível 1 até o mês virar |
+| Limite de velocidade (temporário) | HTTP 429 `rate_limit_error` (o SDK já tenta de novo 2 vezes; cabeçalhos dizem quando libera) | Espera se for curto; senão segue no local |
+| Anthropic sobrecarregada | HTTP 529 `overloaded_error` | Segue no local nessa tarefa |
+| Sem internet | erro de conexão | Local |
+| Chave inválida/revogada | HTTP 401 | Local + aviso |
+| **Teto do próprio Studio** | (antes de chamar) | Ver 10.4 |
+
+Erros durante streaming não são repetidos pelo SDK e chegam como erro genérico: classificar pelo tipo/código.
+
+### 10.4 Orçamento controlado pelo Studio
+
+- Cada resposta traz `usage` (tokens de entrada, saída e de cache). O Studio multiplica pela tabela de preços e grava
+  num livro-caixa local (por dia, mês e projeto).
+- O usuário define um teto mensal. Em 80% avisa; em 100% para de chamar a API e usa o nível 1/2. Antes de tarefas
+  grandes, `count_tokens` estima o custo e o Studio pede confirmação se passar de um valor.
+- Preços de referência (US$ por milhão de tokens, entrada/saída, cache de 2026-11): Claude Opus 5.5 `claude-opus-5-5`
+  4/20 (leitura de cache 0,20); Claude Sonnet 5.5 `claude-sonnet-5-5` 2/10; Claude Haiku 5.5 `claude-haiku-5-5`
+  0,10/0,50 (até 100 mil tokens de entrada). Conferir a página de preços antes de fixar valores.
+
+### 10.5 Gastar menos tokens sem perder qualidade
+
+- **Cache de prompt:** ferramentas + instruções + guia de edição do Studio são fixos e vão primeiro; no Opus 5.5 a
+  leitura de cache custa 0,20 em vez de 4. Nada variável (hora, ids) antes do ponto de cache.
+- **Entrada enxuta:** transcrição em blocos compactos com tempos, folhas de contato pequenas (ex.: 640 px) em vez de
+  muitos quadros soltos, só o trecho da timeline que importa.
+- **Esforço (`effort`):** começar em `low`/`medium` para comandos simples e subir só onde a qualidade pedir. Antes de
+  montar uma cascata de modelos, medir o próprio Opus 5.5 com esforço baixo.
+- **Lote (Batch API, 50% mais barato):** tarefas sem pressa, como descrever e etiquetar todos os clipes de um projeto
+  durante a noite para a busca.
+- **Orçamento por tarefa (`task_budget`, beta):** o modelo sabe quantos tokens tem e fecha a tarefa sem ser cortado.
+- **Qual modelo usar em cada rota é decisão do usuário.** Padrão: Opus 5.5.
+
+### 10.6 Modelo local (nível 1) na RTX 4070 Ti
+
+- Ollama nativo no Windows; modelos de pesos abertos com chamada de ferramentas, 7 a 14 bilhões de parâmetros,
+  quantizados em 4 bits (aprox. 5 a 10 GB de VRAM). Escolher por teste próprio (10.8), não por ranking.
+- **Divide a GPU com WhisperX/SAM 2:** antes de um job pesado, o worker descarrega o LLM (`keep_alive: 0` no Ollama) e
+  recarrega depois. Alternativa: um modelo pequeno rodando na CPU (Ryzen 9 + 64 GB DDR5) para comandos curtos.
+- Para o `look` local (revisar quadros), um modelo de visão aberto; qualidade menor que o Claude, suficiente para
+  checar enquadramento, texto cortado e tela preta. Checagens objetivas continuam em código (`verify`).
+- Saídas estruturadas: Ollama aceita JSON Schema no campo `format`, o que ajuda modelos pequenos a errarem menos.
+
+### 10.7 Outras IAs locais (sem nuvem)
+
+- Já locais nas Fases 3 a 5: transcrição, separação de falas, recorte, reenquadramento, batida, stems.
+- Busca por significado ("o momento em que ele fala do preço", "plano com o mar"): embeddings locais de texto
+  (transcrição) e de imagem (quadros), índice no disco do projeto.
+- Geração (voz, música, imagem, vídeo) é **opcional**: há modelos abertos, mas as licenças variam (alguns proíbem uso
+  comercial); conferir a licença de cada um antes. Sem geração, o Studio usa bibliotecas locais de música e efeitos
+  que o usuário tem direito de usar.
+
+### 10.8 Como decidir o que cada nível faz
+
+Montar um conjunto de ~30 tarefas reais do Studio com resultado verificável (ex.: "remova as pausas maiores que 0,7 s"
+→ `verify` + checagem de que não sobrou silêncio). Rodar em cada nível e registrar acerto, tempo e custo. A tabela de
+roteamento (qual tarefa vai para qual nível) sai desse teste e é revista quando trocar de modelo.
+
+### 10.9 Credenciais
+
+- Na máquina do usuário: `ant auth login` (login pelo navegador numa conta do Console da Anthropic, separada do
+  claude.ai) ou a variável `ANTHROPIC_API_KEY`. Nunca no repositório.
+- Atenção: se o próprio Claude Code avisar que o login dele (`/login`) expirou, refazer o `/login` antes de continuar;
+  senão o Claude Code pode passar a usar essa conta da API e cobrar nela.
+
 ## Fontes públicas usadas
 
 - https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
