@@ -475,3 +475,14 @@ integrar ou manter separado.
 - https://docs.cardboard.ai/mcp/tools.md, https://docs.cardboard.ai/mcp/chatgpt.md, https://docs.cardboard.ai/llms-full.txt
 - https://www.cardboard.ai/.well-known/agent-skills/cardboard-video-editing/SKILL.md
 - https://github.com/Cardboard-Inc/cardboard-mcp (Apache-2.0; `skills/cardboard/SKILL.md`)
+
+## Decisões posteriores (09/12/2026)
+
+- **Núcleo do Studio em Python + FFmpeg** (motor já existente e provado, render na GPU e texto via libass), em vez de
+  reescrever em TypeScript com renderizador no navegador. As Fases 4 e 7 deste documento valem como requisitos, não
+  como stack: um único caminho de render para prévia, `look` e export; precisão por quadro; testes de determinismo e
+  sincronia.
+- O formato da timeline como texto editável (parseado, nunca executado, ids estáveis, pending, revisões) é mantido;
+  a sintaxe concreta fica a critério do Studio.
+- O Studio já tem uma blindagem de conformidade com as regras do CFM para conteúdo médico, que vale em todos os
+  níveis de IA, com aprovação final humana.
