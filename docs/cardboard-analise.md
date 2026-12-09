@@ -442,6 +442,29 @@ roteamento (qual tarefa vai para qual nível) sai desse teste e é revista quand
 - Atenção: se o próprio Claude Code avisar que o login dele (`/login`) expirou, refazer o `/login` antes de continuar;
   senão o Claude Code pode passar a usar essa conta da API e cobrar nela.
 
+## 11. Integração com o sistema de IA offline já existente (SSD local)
+
+O usuário já mantém, num SSD, modelos, motores, agentes e bancos de dados locais que funcionam sem internet. O
+Studio deve **reaproveitar** esse sistema em vez de baixar e carregar cópias próprias.
+
+Princípios (valem independentemente do inventário):
+
+- **Sem cópias:** o Studio aponta para os modelos no SSD por caminho/endpoint configurável; não duplica arquivos.
+- **Um adaptador por motor:** o Studio fala com os serviços locais pelos endpoints que eles já expõem, atrás de uma
+  interface única (gerar texto com ferramentas, ver imagem, embeddings, transcrever, falar).
+- **Uma GPU, um semáforo:** os dois sistemas dividem a 4070 Ti. Um coordenador simples (fila/lock compartilhado)
+  decide quem carrega modelo pesado; ninguém carrega por cima do outro.
+- **Offline de verdade:** nada baixa sozinho em tempo de execução (ex.: `HF_HUB_OFFLINE=1`; no WhisperX,
+  `download_root` apontando para o SSD e `local_files_only=True`); um teste com a rede desligada faz parte do
+  "pronto".
+- **Dados sensíveis isolados:** o Studio não lê os bancos de dados do sistema existente, a não ser por uma função
+  explicitamente criada para isso. Nada desses bancos vai para o repositório REA, que é público.
+
+Inventário a pedir ao Claude Code do sistema offline: ver o bloco entregue no chat (formato fixo em tabelas, sem
+segredos e sem conteúdo dos bancos). Com ele em mãos, o próximo passo é mapear cada item para uma necessidade do
+Studio (LLM do nível 1, visão para o `look`, embeddings para a busca, transcrição, voz) e decidir reaproveitar,
+integrar ou manter separado.
+
 ## Fontes públicas usadas
 
 - https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
