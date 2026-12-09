@@ -307,8 +307,46 @@ no trânsito de quadros crus (compositor → ffmpeg) e no cache de decodificaç�
   quadros crus → ffmpeg com `h264_nvenc`/`hevc_nvenc`/`av1_nvenc` (testar quais o ffmpeg instalado expõe). Preview
   pode continuar no encoder do navegador.
 - **Cache de decodificação** grande na RAM (vários GB) para scrub fluido.
-- **Sistema operacional:** no Windows, rodar os workers Python no WSL2 com CUDA (a pilha WhisperX/pyannote/SAM 2 é
-  mais testada no Linux) e o editor no Windows; no Linux, tudo nativo.
+- **Sistema operacional:** Windows 11 (detalhes em 9.1).
+
+### 9.1 Arquitetura no Windows 11
+
+Dois lados, uma máquina:
+
+| Lado | O que roda | Por quê |
+|---|---|---|
+| **Windows** | Editor, compositor WebGL2, ffmpeg com NVENC/NVDEC, arquivos do projeto e originais | Melhor acesso à GPU para vídeo, codecs H.264/HEVC de hardware, sem atravessar sistemas de arquivos |
+| **WSL2 (Ubuntu)** | Worker de IA em Python: WhisperX + pyannote, SAM 2, Demucs | O SAM 2 recomenda "fortemente" WSL com Ubuntu no Windows; a pilha é mais testada no Linux |
+
+Regras:
+
+- **Driver:** só o driver NVIDIA do Windows (atualizado). Dentro do WSL **não** se instala driver NVIDIA de Linux
+  (a NVIDIA avisa que isso sobrescreve o driver mapeado do Windows); `nvidia-smi` dentro do WSL deve mostrar a placa.
+  O CUDA Toolkit dentro do WSL só é necessário para compilar a extensão CUDA opcional do SAM 2 (sem ela, o SAM 2
+  funciona e só pula um pós-processamento de máscara).
+- **Comunicação:** o worker expõe uma API HTTP em `localhost` (o WSL2 encaminha localhost para o Windows): enviar job
+  `{tipo, entradas, parâmetros}` → `job_id`; consultar progresso; cancelar; resultado = caminhos dos arquivos gerados.
+- **O worker nunca lê o original pesado.** Ler arquivos do Windows a partir do WSL (`/mnt/c/...`) é lento. O lado
+  Windows prepara entradas leves com ffmpeg (decodificação por NVDEC): áudio WAV mono 16 kHz para transcrição e
+  diarização; quadros proxy (JPEG na resolução necessária, só do intervalo pedido) para o SAM 2. O worker devolve
+  arquivos pequenos: transcrição JSON, matte como vídeo em tons de cinza.
+- **Pasta de troca** dentro do cache do projeto, convertendo caminhos com `wslpath`. Escrever em arquivo temporário e
+  renomear no fim (o Windows trava arquivos abertos; o editor nunca lê um resultado pela metade).
+- **Memória do WSL:** por padrão o WSL2 usa até metade da RAM (32 GB aqui), o que basta. Se o editor precisar de
+  mais cache, limitar o WSL em `%UserProfile%\.wslconfig`.
+- **Encoder no navegador:** testar `VideoEncoder.isConfigSupported` para H.264 no Chrome/Electron do Windows; o export
+  final usa ffmpeg com NVENC de qualquer forma (ver lista de encoders com `ffmpeg -hide_banner -encoders`).
+- **Diarização:** o modelo pyannote exige token do Hugging Face e aceite dos termos do modelo; o token fica numa
+  variável de ambiente do WSL, nunca no repositório.
+
+Checklist de instalação (o chat do Studio executa e confere cada item):
+
+1. Driver NVIDIA do Windows atualizado; `nvidia-smi` no Windows.
+2. `wsl --install -d Ubuntu`; dentro dele, `nvidia-smi` mostra a 4070 Ti.
+3. Ambiente Python no WSL com PyTorch CUDA; `python -c "import torch; print(torch.cuda.is_available())"` → `True`.
+4. WhisperX, SAM 2 (checkpoints `large` e `small`), Demucs; teste curto de cada um com mídia sintética.
+5. ffmpeg no Windows com NVENC (`h264_nvenc` aparece na lista de encoders).
+6. API do worker respondendo do Windows em `http://localhost:<porta>/health`.
 
 ## Fontes públicas usadas
 
