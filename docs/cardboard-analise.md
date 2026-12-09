@@ -287,6 +287,28 @@ Testes que definem "pronto": legenda atrás da pessoa visível só fora da silhu
 mantém o rosto dentro da área central em ≥95% dos quadros de um vídeo de teste; troca de falante acerta o rosto em
 ≥90% dos turnos de uma entrevista de teste com 2 pessoas; keyframes gerados podem ser editados e o render acompanha.
 
+## 9. Perfil de hardware do Studio
+
+Máquina: RTX 4070 Ti (12 GB de VRAM; 16 GB se for a versão Super), 64 GB de RAM, Ryzen 9.
+
+- **Tudo da Fase 5 roda localmente.** Não precisa de nuvem nem de qualidade reduzida no export.
+- **Fila única de GPU.** Um processo worker em Python atende uma fila e roda um modelo pesado por vez (WhisperX, SAM 2,
+  separação de áudio), descarregando o anterior. O compositor do editor também usa a GPU; jobs pesados não rodam
+  enquanto o usuário está reproduzindo, ou rodam com prioridade baixa.
+- **WhisperX:** modelo `large-v3`, `float16`, começar com `batch_size` 16; se faltar memória, reduzir o batch e depois
+  usar `int8` (é o que a documentação recomenda, nessa ordem).
+- **SAM 2:** modelo `large` para export e `base_plus` ou `small` para pré-visualização; processar o clip em blocos de
+  alguns segundos (com o prompt reaproveitado do bloco anterior) para não estourar a VRAM em vídeos longos. Os 64 GB
+  de RAM permitem manter os quadros do bloco em memória.
+- **Recorte no editor:** com essa GPU dá para usar o SAM 2 `small` também na pré-visualização; MediaPipe fica como
+  modo rápido.
+- **Encoder de hardware (NVENC).** A série 40 codifica H.264, HEVC e AV1 em hardware. Export final: compositor →
+  quadros crus → ffmpeg com `h264_nvenc`/`hevc_nvenc`/`av1_nvenc` (testar quais o ffmpeg instalado expõe). Preview
+  pode continuar no encoder do navegador.
+- **Cache de decodificação** grande na RAM (vários GB) para scrub fluido.
+- **Sistema operacional:** no Windows, rodar os workers Python no WSL2 com CUDA (a pilha WhisperX/pyannote/SAM 2 é
+  mais testada no Linux) e o editor no Windows; no Linux, tudo nativo.
+
 ## Fontes públicas usadas
 
 - https://www.cardboard.ai/llms.txt e https://www.cardboard.ai/llms-full.txt
